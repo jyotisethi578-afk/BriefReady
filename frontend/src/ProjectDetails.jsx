@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { API_BASE_URL } from "./api";
 import "./ProjectDetails.css";
 
 function ProjectDetails() {
@@ -35,7 +36,7 @@ function ProjectDetails() {
     const fetchProject = async () => {
       try {
         const response = await fetch(
-          `http://127.0.0.1:5000/api/project/${projectId}`
+          `${API_BASE_URL}/api/project/${projectId}`
         );
 
         const data = await response.json();
@@ -64,7 +65,7 @@ function ProjectDetails() {
       setSaveMessage("");
 
       const response = await fetch(
-        `http://127.0.0.1:5000/api/project/${projectId}/generate-brief`,
+       `${API_BASE_URL}/api/project/${projectId}/generate-brief`,
         {
           method: "POST",
           headers: {
@@ -100,7 +101,7 @@ const handleGeneratePreview = async () => {
     setPreviewLink("");
 
     const response = await fetch(
-      `http://127.0.0.1:5000/api/project/${projectId}/generate-preview`,
+     `${API_BASE_URL}/api/project/${projectId}/generate-preview`,
       {
         method: "POST",
         headers: {
@@ -146,7 +147,7 @@ const handleDownloadPDF = async () => {
     }
 
     const response = await fetch(
-      `http://127.0.0.1:5000/api/project/${projectId}/export-pdf`,
+     `${API_BASE_URL}/api/project/${projectId}/export-pdf`,
       {
         method: "POST",
         headers: {
@@ -190,7 +191,7 @@ const handleDownloadPDF = async () => {
       setSaveMessage("");
 
       const response = await fetch(
-        `http://127.0.0.1:5000/api/project/${projectId}/save-brief`,
+      `${API_BASE_URL}/api/project/${projectId}/save-brief`,
         {
           method: "POST",
           headers: {

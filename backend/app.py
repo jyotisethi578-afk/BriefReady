@@ -15,6 +15,9 @@ from google import genai
 from vague_terms import VAGUE_TERMS
 from database import init_db, get_db_connection
 
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+
 from io import BytesIO
 
 from reportlab.lib import colors
@@ -39,6 +42,12 @@ client = genai.Client(
 
 app = Flask(__name__)
 CORS(app)
+
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    default_limits=["200 per day", "50 per hour"]
+)
 
 # Initialize SQLite database
 init_db()
@@ -419,6 +428,11 @@ def get_all_projects():
         connection.close()
 @app.route("/api/test-gemini", methods=["GET"])
 def test_gemini():
+    if os.getenv("APP_ENV") == "production":
+        return jsonify({
+            "status": "error",
+            "message": "Gemini test endpoint is disabled in production."
+        }), 403
     try:
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
@@ -444,7 +458,9 @@ def normalize_text(text):
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+
 @app.route("/api/analyze", methods=["POST"])
+@limiter.limit("5 per hour")
 def analyze_project():
 
     try:
@@ -1082,8 +1098,8 @@ Include all six key details exactly once.
             "status": "error",
             "message": "Project analysis failed. Check backend terminal."
         }), 500
-
 @app.route("/api/project/<int:project_id>/generate-brief", methods=["POST"])
+@limiter.limit("5 per hour")
 def generate_project_brief(project_id):
 
     try:
@@ -1915,6 +1931,11 @@ def review_preview(token):
 # Delete a project and its associated data
 @app.route("/api/project/<int:project_id>/delete", methods=["DELETE"])
 def delete_project(project_id):
+    if os.getenv("APP_ENV") == "production":
+         return jsonify({
+            "status": "error",
+            "message": "Project deletion is disabled in the public demo."
+        }), 403
 
     connection = get_db_connection()
 

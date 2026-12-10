@@ -1,5 +1,6 @@
 import { useParams } from "react-router-dom";
 import { useState, useEffect } from "react";
+import { API_BASE_URL } from "./api";
 import "./ClientForm.css";
 
 function ClientForm() {
@@ -23,7 +24,7 @@ function ClientForm() {
             try {
 
                 const response = await fetch(
-                    `http://127.0.0.1:5000/api/client/${token}`
+                   `${API_BASE_URL}/api/client/${token}`
                 );
 
                 const data = await response.json();
@@ -77,7 +78,7 @@ function ClientForm() {
         setSubmitMessage("");
 
         const response = await fetch(
-            `http://127.0.0.1:5000/api/client/${token}/submit`,
+            `${API_BASE_URL}/api/client/${token}/submit`,
             {
                 method: "POST",
                 headers: {

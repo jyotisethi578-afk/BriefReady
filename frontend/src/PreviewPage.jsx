@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from "react";
 import html2canvas from "html2canvas";
 import { useParams } from "react-router-dom";
+import { API_BASE_URL } from "./api";
 import "./PreviewPage.css";
 
 function PreviewPage() {
@@ -20,7 +21,7 @@ function PreviewPage() {
   const [pdfError, setPdfError] = useState("");
 
   useEffect(() => {
-    fetch(`http://127.0.0.1:5000/api/preview/${token}`)
+    fetch(`${API_BASE_URL}/api/preview/${token}`)
       .then(async (response) => {
         const result = await response.json();
 
@@ -55,7 +56,7 @@ const handleDownloadPDF = async () => {
     const screenshotData = await capturePreviewScreenshot();
 
     const response = await fetch(
-      `http://127.0.0.1:5000/api/project/${data.project_id}/export-pdf`,
+      `${API_BASE_URL}/api/project/${data.project_id}/export-pdf`,
       {
         method: "POST",
         headers: {
@@ -104,7 +105,7 @@ const handleReview = async (status) => {
     setReviewMessage("");
 
     const response = await fetch(
-      `http://127.0.0.1:5000/api/preview/${token}/review`,
+      `${API_BASE_URL}/api/preview/${token}/review`,
       {
         method: "POST",
         headers: {

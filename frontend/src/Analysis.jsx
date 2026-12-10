@@ -1,5 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
+import { API_BASE_URL } from "./api";
 import "./Analysis.css";
 
 function Analysis() {
@@ -35,7 +36,7 @@ function Analysis() {
       setAnalysis(null);
 
       const response = await fetch(
-        "http://127.0.0.1:5000/api/analyze",
+        `${API_BASE_URL}/api/analyze`,
         {
           method: "POST",
           headers: {

@@ -1,5 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
+import { API_BASE_URL } from "./api";
 import "./Workspace.css";
 
 function Workspace() {
@@ -14,7 +15,7 @@ function Workspace() {
   useEffect(() => {
     const fetchProjects = async () => {
       try {
-        const response = await fetch("http://127.0.0.1:5000/api/projects");
+        const response = await fetch(`${API_BASE_URL}/api/projects`);
         const data = await response.json();
 
         if (!response.ok) {
@@ -46,7 +47,7 @@ function Workspace() {
     setDeleteError("");
 
     const response = await fetch(
-      `http://127.0.0.1:5000/api/project/${projectId}/delete`,
+     `${API_BASE_URL}/api/project/${projectId}/delete`,
       {
         method: "DELETE",
       }
