@@ -1,0 +1,97 @@
+.client-form-page {
+    min-height: 100vh;
+    background: #101014;
+    color: white;
+    padding-bottom: 60px;
+}
+
+.client-form-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 22px 8%;
+    border-bottom: 1px solid #292930;
+}
+
+.client-form-header h2 {
+    font-size: 25px;
+}
+
+.client-form-header h2 span {
+    color: #a78bfa;
+}
+
+.client-form-header > span {
+    color: #b5b5c0;
+}
+
+.client-form-container {
+    max-width: 850px;
+    margin: 65px auto;
+    padding: 0 25px;
+}
+
+.client-form-tag {
+    color: #a78bfa;
+    font-size: 12px;
+    letter-spacing: 2px;
+}
+
+.client-form-container h1 {
+    font-size: 38px;
+    margin: 18px 0;
+}
+
+.client-form-container > p {
+    color: #aaaab5;
+    line-height: 1.7;
+}
+
+.client-project-info,
+.client-questions {
+    background: #19191f;
+    border: 1px solid #303039;
+    border-radius: 12px;
+    padding: 25px;
+    margin-top: 30px;
+}
+
+.client-project-info p,
+.client-questions > p {
+    color: #aaaab5;
+}
+
+.client-question-card {
+    margin-top: 25px;
+    padding: 20px;
+    background: #22222a;
+    border-radius: 10px;
+}
+
+.client-question-card p {
+    color: #c5c5cf;
+}
+
+.client-question-card textarea {
+    width: 100%;
+    min-height: 110px;
+    margin-top: 15px;
+    padding: 14px;
+    background: #15151b;
+    border: 1px solid #41414d;
+    border-radius: 8px;
+    color: white;
+    resize: vertical;
+    box-sizing: border-box;
+}
+
+.client-submit-btn {
+    margin-top: 25px;
+    padding: 13px 25px;
+    background: #8b5cf6;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 15px;
+}

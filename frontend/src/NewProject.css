@@ -1,0 +1,182 @@
+/* New Project Page */
+
+.new-project-page {
+  min-height: 100vh;
+  background: #0b0d12;
+  color: #f8fafc;
+}
+
+/* Header */
+
+.new-project-header {
+  height: 80px;
+  padding: 0 8%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #252936;
+}
+
+.new-project-header h2 {
+  font-size: 23px;
+}
+
+.new-project-header h2 span {
+  color: #a78bfa;
+}
+
+.new-project-header button {
+  background: transparent;
+  border: 1px solid #343847;
+  color: #cbd5e1;
+  padding: 10px 16px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+/* Main Container */
+
+.new-project-container {
+  max-width: 760px;
+  margin: 75px auto;
+  padding: 0 25px;
+}
+
+.new-project-tag {
+  color: #a78bfa;
+  font-size: 11px;
+  letter-spacing: 2px;
+}
+
+.new-project-container h1 {
+  font-size: 34px;
+  margin: 18px 0 12px;
+}
+
+.new-project-description {
+  color: #9297a6;
+  font-size: 14px;
+  line-height: 1.8;
+  margin-bottom: 35px;
+}
+
+/* Form */
+
+.project-form {
+  background: #141720;
+  border: 1px solid #292e3b;
+  border-radius: 12px;
+  padding: 32px;
+}
+
+.form-group {
+  margin-bottom: 27px;
+}
+
+.form-group label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.input-hint {
+  font-size: 12px;
+  color: #9297a6;
+  margin-bottom: 12px;
+}
+
+.form-group input,
+.form-group textarea {
+  width: 100%;
+  padding: 14px;
+  background: #0b0d12;
+  border: 1px solid #343847;
+  border-radius: 7px;
+  color: #f8fafc;
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+  resize: vertical;
+}
+
+.form-group input:focus,
+.form-group textarea:focus {
+  border-color: #8b5cf6;
+}
+
+.form-group input::placeholder,
+.form-group textarea::placeholder {
+  color: #626879;
+}
+
+/* Buttons */
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.cancel-btn,
+.analyze-btn {
+  padding: 12px 20px;
+  border-radius: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.cancel-btn {
+  background: transparent;
+  border: 1px solid #343847;
+  color: #cbd5e1;
+}
+
+.analyze-btn {
+  background: #8b5cf6;
+  border: none;
+  color: white;
+  font-weight: 600;
+}
+
+.analyze-btn:hover {
+  background: #7c3aed;
+}
+
+/* Privacy Note */
+
+.privacy-note {
+  margin-top: 20px;
+  text-align: center;
+  color: #737989;
+  font-size: 11px;
+}
+
+/* Responsive */
+
+@media (max-width: 600px) {
+
+  .new-project-header {
+    padding: 0 20px;
+  }
+
+  .new-project-container {
+    margin: 50px auto;
+  }
+
+  .new-project-container h1 {
+    font-size: 27px;
+  }
+
+  .project-form {
+    padding: 22px 17px;
+  }
+
+  .form-actions {
+    flex-direction: column;
+  }
+
+  .form-actions button {
+    width: 100%;
+  }
+}
