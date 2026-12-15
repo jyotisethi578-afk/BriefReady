@@ -37,6 +37,7 @@ function ClientForm() {
 
                 if (!cancelled) {
                     setProject(data.project);
+                    setAnswers(data.project.answers || {});
                 }
 
             } catch (err) {
@@ -73,6 +74,14 @@ function ClientForm() {
 
     };
     const handleSubmit = async () => {
+  const allQuestionsAnswered = project.clarification_questions.every(
+    (_, index) => String(answers[index] ?? "").trim() !== ""
+);
+
+if (!allQuestionsAnswered) {
+    setSubmitMessage("Please answer all questions before submitting.");
+    return;
+}
     try {
         setSubmitting(true);
         setSubmitMessage("");

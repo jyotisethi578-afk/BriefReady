@@ -1,0 +1,9 @@
+Flask
+flask-cors
+python-dotenv
+google-genai
+Flask-Limiter
+reportlab
+psycopg[binary]>=3.2,<4
+gunicorn
+psycopg-pool>=3.2,<4

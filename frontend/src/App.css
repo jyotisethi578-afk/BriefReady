@@ -835,3 +835,133 @@
   color: #a78bfa;
   font-size: 13px;
 }
+/* Reviews Section */
+
+.reviews-section {
+  padding: 100px 8%;
+  background: #0b0b16;
+}
+
+.reviews-content {
+  display: grid;
+  grid-template-columns: 1.2fr 0.8fr;
+  gap: 40px;
+  align-items: start;
+  margin-top: 55px;
+}
+
+.reviews-list {
+  display: grid;
+  gap: 22px;
+}
+
+.review-card,
+.feedback-card {
+  background: #151525;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  padding: 28px;
+}
+
+.review-stars {
+  color: #f5c451;
+  font-size: 21px;
+  letter-spacing: 3px;
+  margin-bottom: 18px;
+}
+
+.review-card > p {
+  color: #b7b7c9;
+  line-height: 1.8;
+  margin-bottom: 25px;
+}
+
+.review-user {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+
+.review-avatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #7257df;
+  color: white;
+  font-weight: 600;
+}
+
+.review-user h4 {
+  color: white;
+  margin: 0 0 5px;
+}
+
+.review-user span {
+  color: #9292a8;
+  font-size: 13px;
+}
+
+.feedback-card h3 {
+  color: white;
+  font-size: 23px;
+  margin-bottom: 10px;
+}
+
+.feedback-card > p {
+  color: #a5a5b8;
+  font-size: 14px;
+  margin-bottom: 25px;
+}
+
+.feedback-card form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.feedback-card label {
+  color: #d6d6e5;
+  font-size: 14px;
+  margin-top: 8px;
+}
+
+.feedback-card input,
+.feedback-card select,
+.feedback-card textarea {
+  width: 100%;
+  padding: 13px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #0d0d1a;
+  color: white;
+  font-family: inherit;
+  outline: none;
+}
+
+.feedback-card input:focus,
+.feedback-card select:focus,
+.feedback-card textarea:focus {
+  border-color: #8065ed;
+}
+
+.feedback-card textarea {
+  resize: vertical;
+}
+
+.feedback-card button {
+  margin-top: 12px;
+  cursor: pointer;
+}
+
+@media (max-width: 850px) {
+  .reviews-content {
+    grid-template-columns: 1fr;
+  }
+
+  .reviews-section {
+    padding: 75px 6%;
+  }
+}

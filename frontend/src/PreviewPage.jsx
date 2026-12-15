@@ -1,5 +1,4 @@
 import React, { useEffect, useState, useRef } from "react";
-import html2canvas from "html2canvas";
 import { useParams } from "react-router-dom";
 import { API_BASE_URL } from "./api";
 import "./PreviewPage.css";
@@ -38,7 +37,7 @@ function PreviewPage() {
   if (!previewRef.current) {
     throw new Error("Preview is not ready for screenshot.");
   }
-
+  const html2canvas = (await import("html2canvas")).default;
   const canvas = await html2canvas(previewRef.current, {
     scale: 1.5,
     useCORS: true,
@@ -126,6 +125,12 @@ const handleReview = async (status) => {
 
     setReviewStatus(status);
 
+setData((prev) => ({
+  ...prev,
+  approval_status: status,
+  client_feedback: feedback,
+}));
+
     setReviewMessage(
       status === "approved"
         ? "Thank you! You have approved this website preview."
@@ -153,63 +158,14 @@ const handleReview = async (status) => {
   const features = preview.features || [];
   const design = preview.design_requirements || [];
 
-  const designText = design
-  .map((item) =>
-    typeof item === "string"
-      ? item
-      : `${item.name || ""} ${item.requirement || ""} ${item.details || ""}`
-  )
-  .join(" ")
-  .toLowerCase();
+ const palette = preview.color_palette || {};
 
-const getTheme = () => {
-  const has = (...words) => words.some((word) => designText.includes(word));
-
-  if (has("beige") && has("black")) {
-    return {
-      primary: "#222222",
-      secondary: "#eee5d8",
-      cream: "#ffffff",
-      text: "#292929",
-    };
-  }
-
-  if (has("pink")) {
-    return {
-      primary: "#a83d65",
-      secondary: "#f8dce7",
-      cream: "#fff8fb",
-      text: "#39232d",
-    };
-  }
-
-  if (has("blue")) {
-    return {
-      primary: "#244b75",
-      secondary: "#dce8f5",
-      cream: "#ffffff",
-      text: "#26384a",
-    };
-  }
-
-  if (has("green")) {
-    return {
-      primary: "#183d32",
-      secondary: "#e8ddc4",
-      cream: "#f8f5ed",
-      text: "#26372f",
-    };
-  }
-
-  return {
-    primary: "#183d32",
-    secondary: "#e8ddc4",
-    cream: "#f8f5ed",
-    text: "#26372f",
-  };
+const theme = {
+  primary: palette.primary || "#183d32",
+  secondary: palette.secondary || "#e8ddc4",
+  cream: palette.background || "#f8f5ed",
+  text: palette.text || "#26372f",
 };
-
-const theme = getTheme();
 
   const isPending = (item) =>
     typeof item === "object" &&
@@ -395,7 +351,7 @@ const theme = getTheme();
         ))}
 
       </section>
-      {/* PDF Download Section */}
+      {/* PDF Download Section
 <div className="pdf-download-section">
   <h2>Download Project Document</h2>
 
@@ -414,7 +370,7 @@ const theme = getTheme();
   {pdfError && (
     <p className="pdf-error">{pdfError}</p>
   )}
-</div>
+</div> */}
 {/* Client Review Section */}
 <section className="client-review">
 

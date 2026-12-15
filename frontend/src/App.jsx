@@ -1,8 +1,69 @@
 import "./App.css";
 import { useNavigate } from "react-router-dom";
+import { useState, useEffect } from "react";
+import { apiRequest } from "./api";
 
 function App() {
   const navigate = useNavigate();
+  const [feedback, setFeedback] = useState({
+  name: "",
+  role: "",
+  rating: "",
+  message: ""
+});
+
+const [reviews, setReviews] = useState([]);
+const [feedbackLoading, setFeedbackLoading] = useState(false);
+const [feedbackMessage, setFeedbackMessage] = useState("");
+
+useEffect(() => {
+  loadReviews();
+}, []);
+
+const loadReviews = async () => {
+  try {
+    const data = await apiRequest("/api/feedback");
+    setReviews(data.reviews || []);
+  } catch (error) {
+    console.error("Unable to load reviews:", error);
+  }
+};
+
+const handleFeedbackChange = (e) => {
+  setFeedback({
+    ...feedback,
+    [e.target.name]: e.target.value
+  });
+};
+
+const handleFeedbackSubmit = async (e) => {
+  e.preventDefault();
+  setFeedbackLoading(true);
+  setFeedbackMessage("");
+
+  try {
+    const data = await apiRequest("/api/feedback", {
+      method: "POST",
+      body: JSON.stringify(feedback)
+    });
+
+    setFeedbackMessage(data.message);
+
+// Fetch updated reviews after submission
+await loadReviews();
+
+setFeedback({
+  name: "",
+  role: "",
+  rating: "",
+  message: ""
+});
+  } catch (error) {
+    setFeedbackMessage(error.message);
+  } finally {
+    setFeedbackLoading(false);
+  }
+};
   return (
     <div className="app">
 
@@ -13,13 +74,14 @@ function App() {
           <span>BriefReady</span>
         </div>
 
-        <div className="nav-links">
+<div className="nav-links">
   <a href="#about">About</a>
   <a href="#features">Features</a>
   <a href="#how-it-works">How It Works</a>
+  <a href="#reviews">Reviews</a>
 </div>
 
-        <button onClick={() => navigate("/workspace")}>
+        <button onClick={() => navigate("/login")}>
   Get Started
 </button>
       </nav>
@@ -50,7 +112,7 @@ function App() {
           <div className="hero-buttons">
             <button
   className="primary-button"
-  onClick={() => navigate("/workspace")}
+  onClick={() => navigate("/login")}
 >
   Get Started <span>→</span>
 </button>
@@ -401,6 +463,133 @@ function App() {
     <p>© 2026 BriefReady. All rights reserved.</p>
     <span>Built for better project clarity.</span>
   </div>
+
+  {/* Reviews Section */}
+
+<section className="reviews-section" id="reviews">
+
+  <div className="section-heading">
+    <span className="section-tag">USER FEEDBACK</span>
+
+    <h2>
+      What people say about <span>BriefReady.</span>
+    </h2>
+
+    <p>
+      Share your experience and help us make BriefReady better.
+    </p>
+  </div>
+
+  <div className="reviews-content">
+
+    {/* Review Cards */}
+
+  <div className="reviews-list">
+  {reviews.length > 0 ? (
+    reviews.map((review) => (
+      <div className="review-card" key={review.id}>
+        <div className="review-stars">
+          {"★".repeat(review.rating)}
+          {"☆".repeat(5 - review.rating)}
+        </div>
+
+        <p>{review.message}</p>
+
+        <div className="review-user">
+          <div className="review-avatar">
+            {review.name.charAt(0).toUpperCase()}
+          </div>
+
+          <div>
+            <h4>{review.name}</h4>
+            <span>{review.role}</span>
+          </div>
+        </div>
+      </div>
+    ))
+  ) : (
+    <div className="review-card">
+      <h3>Be the first to share your experience!</h3>
+      <p>Approved user reviews will appear here.</p>
+    </div>
+  )}
+</div>
+    {/* Feedback Form */}
+
+    <div className="feedback-card">
+
+      <h3>Share Your Feedback</h3>
+
+      <p>We would love to hear about your experience.</p>
+
+      <form onSubmit={handleFeedbackSubmit}>
+
+  <label>Your Name</label>
+  <input
+    type="text"
+    name="name"
+    value={feedback.name}
+    onChange={handleFeedbackChange}
+    placeholder="Enter your name"
+    maxLength="80"
+    required
+  />
+
+  <label>Your Role</label>
+  <input
+    type="text"
+    name="role"
+    value={feedback.role}
+    onChange={handleFeedbackChange}
+    placeholder="e.g. Developer, Freelancer"
+    maxLength="80"
+    required
+  />
+
+  <label>Your Rating</label>
+  <select
+    name="rating"
+    value={feedback.rating}
+    onChange={handleFeedbackChange}
+    required
+  >
+    <option value="">Select rating</option>
+    <option value="5">★★★★★ - Excellent</option>
+    <option value="4">★★★★ - Very Good</option>
+    <option value="3">★★★ - Good</option>
+    <option value="2">★★ - Average</option>
+    <option value="1">★ - Needs Improvement</option>
+  </select>
+
+  <label>Your Feedback</label>
+  <textarea
+    name="message"
+    value={feedback.message}
+    onChange={handleFeedbackChange}
+    placeholder="Tell us about your experience..."
+    rows="4"
+    maxLength="1000"
+    required
+  />
+
+  {feedbackMessage && (
+    <p role="status">{feedbackMessage}</p>
+  )}
+
+  <button
+    type="submit"
+    className="primary-button"
+    disabled={feedbackLoading}
+  >
+    {feedbackLoading ? "Submitting..." : "Submit Feedback →"}
+  </button>
+
+</form>
+    </div>
+
+  </div>
+
+</section>
 
 </footer>
 

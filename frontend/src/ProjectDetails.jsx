@@ -36,8 +36,11 @@ function ProjectDetails() {
     const fetchProject = async () => {
       try {
         const response = await fetch(
-          `${API_BASE_URL}/api/project/${projectId}`
-        );
+  `${API_BASE_URL}/api/project/${projectId}`,
+  {
+    credentials: "include",
+  }
+);
 
         const data = await response.json();
 
@@ -68,6 +71,7 @@ function ProjectDetails() {
        `${API_BASE_URL}/api/project/${projectId}/generate-brief`,
         {
           method: "POST",
+          credentials: "include",
           headers: {
             "Content-Type": "application/json",
           },
@@ -104,6 +108,7 @@ const handleGeneratePreview = async () => {
      `${API_BASE_URL}/api/project/${projectId}/generate-preview`,
       {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
         },
@@ -138,33 +143,126 @@ const handleCopyPreviewLink = async () => {
   }
 };
 const handleDownloadPDF = async () => {
+  let iframe = null;
+
   try {
     setDownloadingPDF(true);
     setPdfError("");
 
-    if (!previewToken) {
+    if (!previewToken || !previewLink) {
       throw new Error("Please generate the visual preview first.");
     }
 
+    // Step 1: Load preview in a hidden iframe
+    iframe = document.createElement("iframe");
+
+    iframe.style.position = "fixed";
+    iframe.style.left = "-10000px";
+    iframe.style.top = "0";
+    iframe.style.width = "1440px";
+    iframe.style.height = "1000px";
+    iframe.style.border = "0";
+
+    document.body.appendChild(iframe);
+
+    const screenshotData = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        reject(new Error("Preview loading timed out."));
+      }, 30000);
+
+      iframe.onload = async () => {
+        try {
+          const iframeDoc = iframe.contentDocument;
+
+          const waitForPreview = async () => {
+            for (let i = 0; i < 100; i++) {
+              const preview = iframeDoc.querySelector(
+                ".website-preview"
+              );
+
+              const loading = iframeDoc.querySelector(
+                ".preview-loading"
+              );
+
+              if (preview && !loading) {
+                return preview;
+              }
+
+              await new Promise(resolve =>
+                setTimeout(resolve, 300)
+              );
+            }
+
+            throw new Error("Preview did not render.");
+          };
+
+          const previewElement = await waitForPreview();
+
+          if (iframeDoc.fonts?.ready) {
+            await iframeDoc.fonts.ready;
+          }
+
+          const images = Array.from(
+            previewElement.querySelectorAll("img")
+          );
+
+          await Promise.all(
+            images.map(img =>
+              img.decode().catch(() => {})
+            )
+          );
+          const html2canvas = (await import("html2canvas")).default;
+          const canvas = await html2canvas(previewElement, {
+            scale: 1.5,
+            useCORS: true,
+            backgroundColor: "#ffffff",
+            logging: false,
+            windowWidth: 1440,
+          });
+
+          clearTimeout(timeout);
+
+          resolve(canvas.toDataURL("image/png"));
+
+        } catch (error) {
+          clearTimeout(timeout);
+          reject(error);
+        }
+      };
+
+      iframe.onerror = () => {
+        clearTimeout(timeout);
+        reject(new Error("Unable to load visual preview."));
+      };
+
+      iframe.src = previewLink;
+    });
+
+    // Step 2: Send screenshot to backend
     const response = await fetch(
-     `${API_BASE_URL}/api/project/${projectId}/export-pdf`,
+      `${API_BASE_URL}/api/project/${projectId}/export-pdf`,
       {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
           preview_token: previewToken,
           preview_url: previewLink,
+          screenshot: screenshotData,
         }),
       }
     );
 
     if (!response.ok) {
       const result = await response.json();
-      throw new Error(result.error || "Unable to download PDF.");
+      throw new Error(
+        result.error || "Unable to download PDF."
+      );
     }
 
+    // Step 3: Download PDF
     const blob = await response.blob();
     const downloadUrl = window.URL.createObjectURL(blob);
 
@@ -180,9 +278,98 @@ const handleDownloadPDF = async () => {
 
   } catch (err) {
     setPdfError(err.message);
+    console.error("PDF Export Error:", err);
+
   } finally {
+    if (iframe) {
+      iframe.remove();
+    }
+
     setDownloadingPDF(false);
   }
+};
+// Download Project Brief as Markdown
+const handleDownloadMarkdown = () => {
+  if (!brief?.content) {
+    alert("Please generate the project brief first.");
+    return;
+  }
+
+  const content = brief.content;
+
+  const formatList = (items, field) => {
+    if (!items || items.length === 0) {
+      return "- Not specified\n";
+    }
+
+    return items
+      .map(item => `- ${item[field] || item.name || item.requirement || "Not specified"}`)
+      .join("\n") + "\n";
+  };
+
+  const markdown = `
+# ${project.project_name}
+
+## Project Overview
+
+${content.project_overview || "Not specified"}
+
+## Pages / Sections
+
+${formatList(content.pages_or_sections, "name")}
+
+## Features
+
+${formatList(content.features, "name")}
+
+## Design Requirements
+
+${formatList(content.design_requirements, "name")}
+
+## Content Requirements
+
+${formatList(content.content_requirements, "name")}
+
+## Technical Requirements
+
+${formatList(content.technical_requirements, "name")}
+
+## Deadline
+
+${content.deadline?.value || "Not specified"}
+
+## Deliverables
+
+${formatList(content.deliverables, "item")}
+
+## Pending Clarifications
+
+${formatList(content.pending_clarifications, "item")}
+
+## Original Client Request
+
+${project.client_request || "Not available"}
+
+---
+
+Generated by BriefReady.
+`;
+
+  const blob = new Blob([markdown], {
+    type: "text/markdown;charset=utf-8"
+  });
+
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+
+  link.href = url;
+  link.download = `BriefReady_Project_${projectId}.md`;
+
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+
+  window.URL.revokeObjectURL(url);
 };
   // Save or Finalize Brief
   const handleSaveBrief = async (status = "draft") => {
@@ -194,6 +381,7 @@ const handleDownloadPDF = async () => {
       `${API_BASE_URL}/api/project/${projectId}/save-brief`,
         {
           method: "POST",
+          credentials: "include",
           headers: {
             "Content-Type": "application/json",
           },
@@ -475,6 +663,12 @@ const handleDownloadPDF = async () => {
 
               {/* Edit / Save Buttons */}
               <div className="brief-action-buttons">
+                <button
+  className="markdown-download-btn"
+  onClick={handleDownloadMarkdown}
+>
+  ↓ Export as Markdown
+</button>
 
                 {!isEditingBrief ? (
                   <button
@@ -486,6 +680,8 @@ const handleDownloadPDF = async () => {
                   >
                     Edit Brief
                   </button>
+
+                
                 ) : (
                   <>
                     <button

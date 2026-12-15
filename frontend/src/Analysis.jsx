@@ -39,6 +39,7 @@ function Analysis() {
         `${API_BASE_URL}/api/analyze`,
         {
           method: "POST",
+          credentials: "include",
           headers: {
             "Content-Type": "application/json",
           },

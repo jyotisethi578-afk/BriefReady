@@ -1,17 +1,27 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+:root,
+:root[data-theme="dark"] {
+  --bg-primary: #0b0d12;
+  --bg-secondary: #1b1e26;
+  --bg-card: #1b1e26;
+  --text-primary: #f8fafc;
+  --text-secondary: #a0a3ae;
+  --border-color: #292d38;
+  --input-bg: #13161d;
+}
 
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
+:root[data-theme="light"] {
+  --bg-primary: #f5f6fa;
+  --bg-secondary: #ffffff;
+  --bg-card: #ffffff;
+  --text-primary: #222222;
+  --text-secondary: #666b78;
+  --border-color: #e1e4eb;
+  --input-bg: #f8f9fc;
 }
 
 body {
-  background: #0b0d12;
-  color: #f8fafc;
+  background: var(--bg-primary);
+  color: var(--text-primary);
   font-family: 'Inter', sans-serif;
-}
-
-button {
-  font-family: inherit;
+  transition: background 0.25s ease, color 0.25s ease;
 }

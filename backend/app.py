@@ -1,10 +1,11 @@
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, jsonify, request, send_file, session
+from werkzeug.security import generate_password_hash, check_password_hash
 from flask_cors import CORS
 import os
 import json
 import re
 import base64
-import sqlite3
+import psycopg
 import secrets
 import time
 
@@ -12,11 +13,12 @@ from datetime import datetime, timezone
 from dotenv import load_dotenv
 from google import genai
 
-from vague_terms import VAGUE_TERMS
-from database import init_db, get_db_connection
+from backend.vague_terms import VAGUE_TERMS
+from backend.database import init_db, get_db_connection
 
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from reportlab.platypus import Table, TableStyle
 
 from io import BytesIO
 
@@ -27,6 +29,7 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.platypus import (
     SimpleDocTemplate,
     Paragraph,
+    KeepTogether,
     Spacer,
     Table,
     TableStyle,
@@ -41,16 +44,401 @@ client = genai.Client(
 )
 
 app = Flask(__name__)
-CORS(app)
+
+@app.errorhandler(500)
+def internal_server_error(error):
+    print("Internal Server Error:", str(error))
+
+    return jsonify({
+        "status": "error",
+        "message": "Something went wrong. Please try again later."
+    }), 500
+
+app.secret_key = os.getenv("FLASK_SECRET_KEY")
+
+if not app.secret_key:
+    raise RuntimeError("FLASK_SECRET_KEY is missing from .env")
+
+frontend_url = os.getenv("FRONTEND_URL")
+
+allowed_origins = ["http://localhost:5173"]
+
+if frontend_url:
+    allowed_origins.append(frontend_url)
+
+CORS(
+    app,
+    supports_credentials=True,
+    origins=allowed_origins
+)
+is_production = os.getenv("APP_ENV") == "production"
+
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="None" if is_production else "Lax",
+    SESSION_COOKIE_SECURE=is_production
+)
 
 limiter = Limiter(
     get_remote_address,
     app=app,
-    default_limits=["200 per day", "50 per hour"]
+    default_limits=["1000 per day", "200 per hour"],
+    storage_uri="memory://"
 )
 
-# Initialize SQLite database
+# Initialize PostgreSQL database
 init_db()
+@app.route("/api/signup", methods=["POST"])
+def signup():
+    data = request.get_json(silent=True) or {}
+
+    name = data.get("name", "").strip()
+    email = data.get("email", "").strip().lower()
+    password = data.get("password", "")
+
+    if not name or not email or not password:
+        return jsonify({
+            "status": "error",
+            "message": "All fields are required."
+        }), 400
+
+    if len(password) < 8:
+        return jsonify({
+            "status": "error",
+            "message": "Password must be at least 8 characters."
+        }), 400
+
+    connection = get_db_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            "SELECT id FROM users WHERE email = %s",
+            (email,)
+        )
+
+        if cursor.fetchone():
+            return jsonify({
+                "status": "error",
+                "message": "Email already registered."
+            }), 409
+
+        password_hash = generate_password_hash(password)
+
+        cursor.execute("""
+            INSERT INTO users (name, email, password_hash, created_at)
+            VALUES (%s, %s, %s, %s)
+            RETURNING id
+        """, (
+            name,
+            email,
+            password_hash,
+            datetime.now(timezone.utc).isoformat()
+        ))
+
+        user = cursor.fetchone()
+        connection.commit()
+
+        return jsonify({
+            "status": "success",
+            "message": "Account created successfully.",
+            "user_id": user["id"]
+        }), 201
+
+    except Exception:
+        connection.rollback()
+        app.logger.exception("Signup failed")
+        return jsonify({
+            "status": "error",
+            "message": "Unable to create account."
+        }), 500
+
+    finally:
+        connection.close()
+
+@app.route("/api/login", methods=["POST"])
+def login():
+    data = request.get_json(silent=True) or {}
+
+    email = data.get("email", "").strip().lower()
+    password = data.get("password", "")
+
+    if not email or not password:
+        return jsonify({
+            "status": "error",
+            "message": "Email and password are required."
+        }), 400
+
+    connection = get_db_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            SELECT id, name, email, password_hash
+            FROM users
+            WHERE email = %s
+        """, (email,))
+
+        user = cursor.fetchone()
+
+        if not user or not check_password_hash(
+            user["password_hash"], password
+        ):
+            return jsonify({
+                "status": "error",
+                "message": "Invalid email or password."
+            }), 401
+
+        session.clear()
+        session["user_id"] = user["id"]
+
+        return jsonify({
+            "status": "success",
+            "message": "Login successful.",
+            "user": {
+                "id": user["id"],
+                "name": user["name"],
+                "email": user["email"]
+            }
+        }), 200
+
+    except Exception:
+        app.logger.exception("Login failed")
+        return jsonify({
+            "status": "error",
+            "message": "Unable to login."
+        }), 500
+
+    finally:
+        connection.close()
+
+@app.route("/api/me", methods=["GET"])
+def get_current_user():
+    user_id = session.get("user_id")
+
+    if not user_id:
+        return jsonify({
+            "status": "error",
+            "message": "Not logged in."
+        }), 401
+
+    connection = get_db_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            SELECT id, name, email, phone_number, bio, college, created_at
+            FROM users
+            WHERE id = %s
+        """, (user_id,))
+
+        user = cursor.fetchone()
+
+        if not user:
+            session.clear()
+            return jsonify({
+                "status": "error",
+                "message": "User not found."
+            }), 401
+
+        return jsonify({
+            "status": "success",
+            "user": {
+                "id": user["id"],
+                "name": user["name"],
+                "email": user["email"],
+                "phone_number": user["phone_number"],
+                "bio": user["bio"],
+                "college": user["college"],
+                "created_at": user["created_at"]
+            }
+        }), 200
+
+    finally:
+        connection.close()
+
+@app.route("/api/profile/update", methods=["PUT"])
+def update_profile():
+    user_id = session.get("user_id")
+
+    if not user_id:
+        return jsonify({
+            "status": "error",
+            "message": "Not logged in."
+        }), 401
+
+    data = request.get_json() or {}
+
+    name = data.get("name", "").strip()
+    phone_number = data.get("phone_number", "").strip()
+    bio = data.get("bio", "").strip()
+    college = data.get("college", "").strip()
+
+    if not name:
+        return jsonify({
+            "status": "error",
+            "message": "Name cannot be empty."
+        }), 400
+
+    if len(name) > 100:
+        return jsonify({
+            "status": "error",
+            "message": "Name is too long."
+        }), 400
+
+    if len(phone_number) > 20:
+        return jsonify({
+            "status": "error",
+            "message": "Phone number is too long."
+        }), 400
+
+    if len(bio) > 500:
+        return jsonify({
+            "status": "error",
+            "message": "Bio cannot exceed 500 characters."
+        }), 400
+
+    if len(college) > 150:
+        return jsonify({
+            "status": "error",
+            "message": "College name is too long."
+        }), 400
+
+    connection = get_db_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            UPDATE users
+            SET name = %s,
+                phone_number = %s,
+                bio = %s,
+                college = %s
+            WHERE id = %s
+        """, (name, phone_number, bio, college, user_id))
+
+        connection.commit()
+
+        return jsonify({
+            "status": "success",
+            "message": "Profile updated successfully.",
+            "user": {
+                "name": name,
+                "phone_number": phone_number,
+                "bio": bio,
+                "college": college
+            }
+        }), 200
+
+    except Exception:
+        connection.rollback()
+
+        return jsonify({
+            "status": "error",
+            "message": "Unable to update profile."
+        }), 500
+
+    finally:
+        connection.close()
+@app.route("/api/profile/change-password", methods=["PUT"])
+def change_password():
+    user_id = session.get("user_id")
+
+    if not user_id:
+        return jsonify({
+            "status": "error",
+            "message": "Not logged in."
+        }), 401
+
+    data = request.get_json() or {}
+
+    current_password = data.get("current_password", "")
+    new_password = data.get("new_password", "")
+    confirm_password = data.get("confirm_password", "")
+
+    if not all([current_password, new_password, confirm_password]):
+        return jsonify({
+            "status": "error",
+            "message": "All password fields are required."
+        }), 400
+
+    if len(new_password) < 8:
+        return jsonify({
+            "status": "error",
+            "message": "New password must be at least 8 characters."
+        }), 400
+
+    if new_password != confirm_password:
+        return jsonify({
+            "status": "error",
+            "message": "New passwords do not match."
+        }), 400
+
+    if current_password == new_password:
+        return jsonify({
+            "status": "error",
+            "message": "New password must be different from current password."
+        }), 400
+
+    connection = get_db_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            "SELECT password_hash FROM users WHERE id = %s",
+            (user_id,)
+        )
+
+        user = cursor.fetchone()
+
+        if not user or not check_password_hash(
+            user["password_hash"], current_password
+        ):
+            return jsonify({
+                "status": "error",
+                "message": "Current password is incorrect."
+            }), 400
+
+        new_password_hash = generate_password_hash(new_password)
+
+        cursor.execute("""
+            UPDATE users
+            SET password_hash = %s
+            WHERE id = %s
+        """, (new_password_hash, user_id))
+
+        connection.commit()
+
+        return jsonify({
+            "status": "success",
+            "message": "Password changed successfully."
+        }), 200
+
+    except Exception:
+        connection.rollback()
+        return jsonify({
+            "status": "error",
+            "message": "Unable to change password."
+        }), 500
+
+    finally:
+        connection.close()
+
+@app.route("/api/logout", methods=["POST"])
+def logout():
+    session.clear()
+
+    return jsonify({
+        "status": "success",
+        "message": "Logged out successfully."
+    }), 200    
+
+        
 
 
 @app.route("/")
@@ -75,12 +463,20 @@ def get_client_project(token):
         project = connection.execute(
             """
             SELECT
-                id,
-                project_name,
-                client_request,
-                analysis_json
-            FROM projects
-            WHERE client_token = ?
+    p.id,
+    p.project_name,
+    p.client_request,
+    p.analysis_json,
+    cr.answers_json
+FROM projects p
+LEFT JOIN LATERAL (
+    SELECT answers_json
+    FROM client_responses
+    WHERE project_id = p.id
+    ORDER BY submitted_at DESC
+    LIMIT 1
+) cr ON TRUE
+WHERE p.client_token = %s
             """,
             (token,)
         ).fetchone()
@@ -93,6 +489,13 @@ def get_client_project(token):
 
         analysis = json.loads(project["analysis_json"])
 
+        saved_answers = project["answers_json"]
+
+        if isinstance(saved_answers, str):
+            saved_answers = json.loads(saved_answers)
+
+        saved_answers = saved_answers or {}
+
         return jsonify({
             "status": "success",
             "project": {
@@ -101,7 +504,10 @@ def get_client_project(token):
                 "client_request": project["client_request"],
                 "clarification_questions": analysis.get(
                     "clarification_questions", []
-                )
+                    
+                ),
+                   "answers": saved_answers
+
             }
         })
 
@@ -142,7 +548,7 @@ def submit_client_answers(token):
 
     try:
         project = connection.execute(
-            "SELECT id FROM projects WHERE client_token = ?",
+            "SELECT id FROM projects WHERE client_token = %s",
             (token,)
         ).fetchone()
 
@@ -160,7 +566,7 @@ def submit_client_answers(token):
                 answers_json,
                 submitted_at
             )
-            VALUES (?, ?, ?)
+            VALUES (%s, %s, %s)
         """, (
             project["id"],
             json.dumps(answers),
@@ -189,7 +595,13 @@ def submit_client_answers(token):
 # Fetch client responses for freelancer dashboard
 @app.route("/api/project/<int:project_id>/responses", methods=["GET"])
 def get_client_responses(project_id):
+    user_id = session.get("user_id")
 
+    if not user_id:
+        return jsonify({
+            "status": "error",
+            "message": "Please login first."
+        }), 401
     connection = get_db_connection()
 
     try:
@@ -197,9 +609,9 @@ def get_client_responses(project_id):
             """
             SELECT id, project_name
             FROM projects
-            WHERE id = ?
+            WHERE id = %s AND user_id = %s
             """,
-            (project_id,)
+            (project_id, user_id)
         ).fetchone()
 
         if not project:
@@ -212,10 +624,10 @@ def get_client_responses(project_id):
             """
             SELECT answers_json, submitted_at
             FROM client_responses
-            WHERE project_id = ?
+            WHERE project_id = %s
             ORDER BY id DESC
             """,
-            (project_id,)
+           (project_id,)
         ).fetchall()
 
         response_list = []
@@ -249,7 +661,13 @@ def get_client_responses(project_id):
 # Fetch complete project details for freelancer Project View
 @app.route("/api/project/<int:project_id>", methods=["GET"])
 def get_project_details(project_id):
+    user_id = session.get("user_id")
 
+    if not user_id:
+        return jsonify({
+            "status": "error",
+            "message": "Please login first."
+        }), 401
     connection = get_db_connection()
 
     try:
@@ -258,9 +676,9 @@ def get_project_details(project_id):
             SELECT id, project_name, client_request,
        analysis_json, client_token, created_at
 FROM projects
-            WHERE id = ?
+            WHERE id = %s AND user_id = %s
             """,
-            (project_id,)
+           (project_id, user_id)
         ).fetchone()
 
         if not project:
@@ -276,7 +694,7 @@ FROM projects
             """
             SELECT answers_json, submitted_at
             FROM client_responses
-            WHERE project_id = ?
+            WHERE project_id = %s
             ORDER BY id DESC
             """,
             (project_id,)
@@ -295,7 +713,7 @@ FROM projects
             """
             SELECT brief_json, status, created_at, updated_at
             FROM project_briefs
-            WHERE project_id = ?
+            WHERE project_id = %s
             """,
             (project_id,)
         ).fetchone()
@@ -316,7 +734,7 @@ FROM projects
             SELECT approval_status, client_feedback,
                    created_at, reviewed_at
             FROM project_previews
-            WHERE project_id = ?
+            WHERE project_id = %s
             """,
             (project_id,)
         ).fetchone()
@@ -360,54 +778,74 @@ FROM projects
 @app.route("/api/projects", methods=["GET"])
 def get_all_projects():
 
+    user_id = session.get("user_id")
+
+    if not user_id:
+        return jsonify({
+            "status": "error",
+            "message": "Please login first."
+        }), 401
+
     connection = get_db_connection()
 
     try:
         projects = connection.execute("""
             SELECT
-                id,
-                project_name,
-                client_request,
-                created_at,
-                analysis_json
-            FROM projects
-            ORDER BY id DESC
-        """).fetchall()
+                p.id,
+                p.project_name,
+                p.created_at,
+                p.analysis_json,
+                cr.project_id AS response_project_id,
+                cr.answers_json,
+                cr.submitted_at
+
+            FROM projects p
+
+            LEFT JOIN LATERAL (
+                SELECT
+                    project_id,
+                    answers_json,
+                    submitted_at
+                FROM client_responses
+                WHERE project_id = p.id
+                ORDER BY id DESC
+                LIMIT 1
+            ) cr ON TRUE
+
+            WHERE p.user_id = %s
+            ORDER BY p.id DESC
+
+        """, (user_id,)).fetchall()
 
         project_list = []
 
         for project in projects:
 
-            response = connection.execute("""
-                SELECT answers_json, submitted_at
-                FROM client_responses
-                WHERE project_id = ?
-                ORDER BY id DESC
-                LIMIT 1
-            """, (project["id"],)).fetchone()
+            has_response = (
+                project["response_project_id"] is not None
+            )
 
             answers = {}
-            submitted_at = None
 
-            if response:
-                answers = json.loads(response["answers_json"])
-                submitted_at = response["submitted_at"]
+            if has_response:
+                answers = json.loads(
+                    project["answers_json"]
+                )
 
             analysis = json.loads(
                 project["analysis_json"] or "{}"
             )
 
-            # IMPORTANT: This must be inside the for loop
             project_list.append({
                 "id": project["id"],
                 "project_name": project["project_name"],
                 "created_at": project["created_at"],
-                "has_response": response is not None,
+                "has_response": has_response,
                 "answers": answers,
                 "clarification_questions": analysis.get(
                     "clarification_questions", []
                 ),
-                "submitted_at": submitted_at
+                "submitted_at": project["submitted_at"]
             })
 
         return jsonify({
@@ -415,9 +853,8 @@ def get_all_projects():
             "projects": project_list
         })
 
-    except Exception as e:
-
-        print("Dashboard Error:", str(e))
+    except Exception:
+        app.logger.exception("Dashboard Error")
 
         return jsonify({
             "status": "error",
@@ -462,9 +899,16 @@ def normalize_text(text):
 @app.route("/api/analyze", methods=["POST"])
 @limiter.limit("5 per hour")
 def analyze_project():
+    user_id = session.get("user_id")
+
+    if not user_id:
+            return jsonify({
+                "status": "error",
+                "message": "Please login first."
+            }), 401
 
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True)
 
         if not data:
             return jsonify({
@@ -472,11 +916,29 @@ def analyze_project():
                 "message": "No project data received."
             }), 400
 
-        # Receive project information
-        request_id = data.get("requestId", "").strip()
-        project_name = data.get("projectName", "").strip()
-        client_request = data.get("clientRequest", "").strip()
+        if not isinstance(data, dict):
+            return jsonify({
+        "status": "error",
+        "message": "Invalid project data format."
+    }), 400
 
+        # Receive project information
+        request_id = data.get("requestId")
+        project_name = data.get("projectName")
+        client_request = data.get("clientRequest")
+
+        if not all(
+            isinstance(value, str)
+            for value in [request_id, project_name, client_request]
+        ):
+            return jsonify({
+                "status": "error",
+                "message": "Invalid input data types."
+            }), 400
+
+        request_id = request_id.strip()
+        project_name = project_name.strip()
+        client_request = client_request.strip()
         if not request_id:
             return jsonify({
                 "status": "error",
@@ -494,10 +956,12 @@ def analyze_project():
 
         try:
             existing_project = connection.execute(
-                "SELECT * FROM projects WHERE request_id = ?",
-                (request_id,)
-            ).fetchone()
-
+    """
+    SELECT * FROM projects
+    WHERE request_id = %s AND user_id = %s
+    """,
+    (request_id, user_id)
+).fetchone()
         finally:
             connection.close()
 
@@ -519,9 +983,10 @@ def analyze_project():
 
             try:
                 existing_projects = connection.execute("""
-                    SELECT id, project_name, client_request
-                    FROM projects
-                """).fetchall()
+                SELECT id, project_name, client_request
+                FROM projects
+                WHERE user_id = %s
+            """, (user_id,)).fetchall()
 
             finally:
                 connection.close()
@@ -841,6 +1306,24 @@ CLARIFICATION QUESTIONS:
 Questions must be relevant to the actual client request.
 Avoid asking questions whose answers are already clearly provided.
 
+MANDATORY CLARIFICATION QUESTION RULES:
+
+1. Every key detail with status "missing" must generate at least one relevant clarification question.
+
+2. Every key detail with status "unclear" must generate a question to resolve the ambiguity.
+
+3. Deadline is a mandatory key detail. If the client has not provided a specific deadline, generate a clarification question asking for the expected project completion date.
+
+4. If the client uses vague expressions such as "ASAP", "soon", or "quickly", ask for an exact target completion date.
+
+5. Definition of Done must also generate a clarification question if it is missing.
+
+6. Never silently skip a missing or unclear key detail.
+
+7. Do not generate duplicate questions if the required information has already been clearly provided.
+
+8. Ensure that every generated question has an appropriate priority and a reason.
+
 Return ONLY valid JSON in this exact structure:
 
 {{
@@ -997,7 +1480,138 @@ Include all six key details exactly once.
                     "status": "error",
                     "message": "AI returned an invalid requirement status."
                 }), 422
+        # Validate and organize clarification questions
 
+        clarification_questions = result.get(
+            "clarification_questions", []
+        )
+
+        if not isinstance(clarification_questions, list):
+            return jsonify({
+                "status": "error",
+                "message": "AI returned invalid clarification questions."
+            }), 422
+
+        key_status_map = {
+            detail["key"]: detail["status"]
+            for detail in key_details
+        }
+
+        question_templates = {
+            "Pages or sections": {
+                "question": "Which pages or sections should the project include?",
+                "reason": "The page structure is needed to define the project scope.",
+                "keywords": ["page", "pages", "section", "sections", "home", "about", "contact"]
+            },
+            "Features or functionality": {
+                "question": "What specific features or functionality do you need?",
+                "reason": "Clear functionality requirements are needed before development.",
+                "keywords": ["feature", "functionality", "function", "product", "explore", "browse", "search", "filter", "interaction"]
+            },
+            "Design preferences": {
+                "question": "What visual style, colors, layout, or design direction do you prefer?",
+                "reason": "Design preferences are needed to establish the website's visual direction.",
+                "keywords": ["design", "visual", "style", "color", "colour", "layout", "typography", "appearance", "theme", "modern", "beautiful"]
+            },
+            "Content responsibility": {
+                "question": "Who will provide the text, images, and other website content?",
+                "reason": "Content responsibility must be clear before development.",
+                "keywords": ["content", "text", "image", "images", "photo", "photos", "description", "provide"]
+            },
+            "Deadline": {
+                "question": "What is your expected project completion date?",
+                "reason": "The expected deadline is required to plan the project timeline.",
+                "keywords": ["deadline", "completion date", "target date", "timeline", "delivery date"]
+            },
+            "Definition of Done": {
+                "question": "What criteria will you use to consider this project successfully completed?",
+                "reason": "Clear completion criteria are needed to confirm project success.",
+                "keywords": ["criteria", "success", "successfully", "completed", "completion", "finished", "ready to launch"]
+            }
+        }
+
+        allowed_priorities = [
+            "Blocker",
+            "Important",
+            "Nice to have"
+        ]
+
+        # Validate AI-generated questions
+
+        for question in clarification_questions:
+
+            if (
+                not isinstance(question, dict)
+                or not isinstance(question.get("question"), str)
+                or not question["question"].strip()
+                or not isinstance(question.get("reason"), str)
+                or not question["reason"].strip()
+                or question.get("priority") not in allowed_priorities
+            ):
+                return jsonify({
+                    "status": "error",
+                    "message": "AI returned an invalid clarification question."
+                }), 422
+
+        # Identify which category each question belongs to
+
+        organized_questions = []
+        covered_categories = set()
+
+        for question in clarification_questions:
+
+            question_text = (
+                question["question"] + " " + question["reason"]
+            ).lower()
+
+            matched_category = None
+
+            for key, template in question_templates.items():
+
+                if any(
+                    keyword in question_text
+                    for keyword in template["keywords"]
+                ):
+                    matched_category = key
+                    break
+
+            # Remove duplicate questions for the same category
+
+            if matched_category:
+
+                if matched_category in covered_categories:
+                    continue
+
+                covered_categories.add(matched_category)
+
+            organized_questions.append(question)
+
+        clarification_questions = organized_questions
+
+        # Add questions for every missing or unclear category
+
+        for key, status in key_status_map.items():
+
+            if (
+                status in ["missing", "unclear"]
+                and key not in covered_categories
+            ):
+
+                template = question_templates[key]
+
+                priority = (
+                    "Blocker"
+                    if key in ["Pages or sections", "Deadline"]
+                    else "Important"
+                )
+
+                clarification_questions.append({
+                    "priority": priority,
+                    "question": template["question"],
+                    "reason": template["reason"]
+                })
+
+        result["clarification_questions"] = clarification_questions
         # Calculate readiness score
         confirmed_count = sum(
             1 for detail in key_details
@@ -1017,44 +1631,56 @@ Include all six key details exactly once.
         # Generate unique client sharing token
         client_token = secrets.token_urlsafe(24)
 
-        # Save project and analysis in SQLite
+        # Save project and analysis in PostgreSQL
         connection = get_db_connection()
 
         try:
             cursor = connection.cursor()
+            user_id = session.get("user_id")
 
+            if not user_id:
+                    return jsonify({
+                        "status": "error",
+                        "message": "Please login first."
+                    }), 401
             cursor.execute("""
-                INSERT INTO projects (
-                    project_name,
-                    client_request,
-                    analysis_json,
-                    client_token,
-                    request_id,
-                    created_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (
-                project_name,
-                client_request,
-                json.dumps(result),
-                client_token,
-                request_id,
-                datetime.now(timezone.utc).isoformat()
-            ))
+    INSERT INTO projects (
+        project_name,
+        client_request,
+        analysis_json,
+        client_token,
+        request_id,
+        created_at,
+        user_id
+    )
+    VALUES (%s, %s, %s, %s, %s, %s, %s)
+    RETURNING id
+""", (
+    project_name,
+    client_request,
+    json.dumps(result),
+    client_token,
+    request_id,
+    datetime.now(timezone.utc).isoformat(),
+    user_id
+))
 
-            project_id = cursor.lastrowid
+            project_id = cursor.fetchone()["id"]
 
             connection.commit()
 
-        except sqlite3.IntegrityError:
+        except psycopg.IntegrityError:
 
             # Handle duplicate request ID
             connection.rollback()
 
             existing_project = connection.execute(
-                "SELECT * FROM projects WHERE request_id = ?",
-                (request_id,)
-            ).fetchone()
+                    """
+                    SELECT * FROM projects
+                    WHERE request_id = %s AND user_id = %s
+                    """,
+                    (request_id, user_id)
+                ).fetchone()
 
             if existing_project:
                 return jsonify({
@@ -1103,14 +1729,21 @@ Include all six key details exactly once.
 def generate_project_brief(project_id):
 
     try:
+        user_id = session.get("user_id")
+
+        if not user_id:
+            return jsonify({
+                "status": "error",
+                "message": "Please login first."
+            }), 401
         # Fetch project and latest client response
         connection = get_db_connection()
 
         try:
             project = connection.execute(
-                "SELECT * FROM projects WHERE id = ?",
-                (project_id,)
-            ).fetchone()
+    "SELECT * FROM projects WHERE id = %s AND user_id = %s",
+    (project_id, user_id)
+).fetchone()
 
             if not project:
                 return jsonify({
@@ -1120,7 +1753,7 @@ def generate_project_brief(project_id):
 
             latest_response = connection.execute("""
                 SELECT * FROM client_responses
-                WHERE project_id = ?
+                WHERE project_id = %s
                 ORDER BY id DESC
                 LIMIT 1
             """, (project_id,)).fetchone()
@@ -1602,7 +2235,7 @@ Use empty arrays where no information is available.
 
         try:
             existing_brief = connection.execute(
-                "SELECT id FROM project_briefs WHERE project_id = ?",
+                "SELECT id FROM project_briefs WHERE project_id = %s",
                 (project_id,)
             ).fetchone()
 
@@ -1610,10 +2243,10 @@ Use empty arrays where no information is available.
 
                 connection.execute("""
                     UPDATE project_briefs
-                    SET brief_json = ?,
-                        status = ?,
-                        updated_at = ?
-                    WHERE project_id = ?
+                    SET brief_json = %s,
+                        status = %s,
+                        updated_at = %s
+                    WHERE project_id = %s
                 """, (
                     json.dumps(brief),
                     "draft",
@@ -1631,7 +2264,7 @@ Use empty arrays where no information is available.
                         created_at,
                         updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?)
+                    VALUES (%s, %s, %s, %s, %s)
                 """, (
                     project_id,
                     json.dumps(brief),
@@ -1690,13 +2323,20 @@ def save_project_brief(project_id):
 
         now = datetime.now(timezone.utc).isoformat()
 
+        user_id = session.get("user_id")
+
+        if not user_id:
+            return jsonify({
+                "status": "error",
+                "message": "Please login first."
+            }), 401
         connection = get_db_connection()
 
         try:
             project = connection.execute(
-                "SELECT id FROM projects WHERE id = ?",
-                (project_id,)
-            ).fetchone()
+    "SELECT id FROM projects WHERE id = %s AND user_id = %s",
+    (project_id, user_id)
+).fetchone()
 
             if not project:
                 return jsonify({
@@ -1705,7 +2345,7 @@ def save_project_brief(project_id):
                 }), 404
 
             existing_brief = connection.execute(
-                "SELECT id FROM project_briefs WHERE project_id = ?",
+                "SELECT id FROM project_briefs WHERE project_id = %s",
                 (project_id,)
             ).fetchone()
 
@@ -1717,10 +2357,10 @@ def save_project_brief(project_id):
 
             connection.execute("""
                 UPDATE project_briefs
-                SET brief_json = ?,
-                    status = ?,
-                    updated_at = ?
-                WHERE project_id = ?
+                SET brief_json = %s,
+                    status = %s,
+                    updated_at = %s
+                WHERE project_id = %s
             """, (
                 json.dumps(brief),
                 brief_status,
@@ -1750,19 +2390,26 @@ def save_project_brief(project_id):
         }), 500
 @app.route("/api/project/<int:project_id>/generate-preview", methods=["POST"])
 def generate_preview(project_id):
+    user_id = session.get("user_id")
+
+    if not user_id:
+        return jsonify({
+            "status": "error",
+            "message": "Please login first."
+        }), 401
     connection = get_db_connection()
 
     try:
         project = connection.execute(
-            "SELECT id, project_name FROM projects WHERE id = ?",
-            (project_id,)
-        ).fetchone()
+    "SELECT id, project_name FROM projects WHERE id = %s AND user_id = %s",
+    (project_id, user_id)
+).fetchone()
 
         if not project:
             return jsonify({"error": "Project not found"}), 404
 
         brief = connection.execute(
-            "SELECT brief_json, status FROM project_briefs WHERE project_id = ?",
+            "SELECT brief_json, status FROM project_briefs WHERE project_id = %s",
             (project_id,)
         ).fetchone()
 
@@ -1774,39 +2421,117 @@ def generate_preview(project_id):
 
         brief_data = json.loads(brief["brief_json"])
 
-        preview_data = {
-            "project_name": project["project_name"],
-            "project_overview": brief_data.get("project_overview", ""),
-            "pages_or_sections": brief_data.get("pages_or_sections", []),
-            "features": brief_data.get("features", []),
-            "design_requirements": brief_data.get("design_requirements", []),
-            "content_requirements": brief_data.get("content_requirements", []),
-            "deadline": brief_data.get("deadline", "Not specified"),
-            "pending_clarifications": brief_data.get("pending_clarifications", [])
+        design_text = json.dumps(
+    brief_data.get("design_requirements", []),
+    ensure_ascii=False
+)
+
+        palette_prompt = f"""
+        You are a professional website UI designer.
+
+        Analyze these client design requirements:
+        {design_text}
+
+        Generate a harmonious website colour palette.
+
+        STRICT RULES:
+        1. Respect the client's explicitly requested colours.
+        2. Support any colour and colour combination.
+        3. If no colour is specified, choose a palette suitable for the project.
+        4. Ensure good text readability and contrast.
+        5. Return ONLY valid JSON without markdown.
+
+        Required JSON format:
+        {{
+            "primary": "#HEXCODE",
+            "secondary": "#HEXCODE",
+            "background": "#HEXCODE",
+            "text": "#HEXCODE"
+        }}
+        """
+
+               # Safe default palette
+        fallback_palette = {
+            "primary": "#183D32",
+            "secondary": "#E8DDC4",
+            "background": "#F8F5ED",
+            "text": "#26372F"
         }
+
+        try:
+            palette_response = client.models.generate_content(
+    model="gemini-3.5-flash-lite",
+    contents=palette_prompt
+)
+
+            palette_text = (palette_response.text or "").strip()
+
+            # Remove markdown formatting if AI adds it
+            palette_text = (
+                palette_text
+                .replace("```json", "")
+                .replace("```JSON", "")
+                .replace("```", "")
+                .strip()
+            )
+
+            generated_palette = json.loads(palette_text)
+
+            if not isinstance(generated_palette, dict):
+                raise ValueError("Invalid palette format")
+
+            # Validate HEX colour codes
+            palette = {}
+
+            for key, default_value in fallback_palette.items():
+                color = generated_palette.get(key)
+
+                is_valid = (
+                    isinstance(color, str)
+                    and len(color) == 7
+                    and color.startswith("#")
+                    and all(
+                        char in "0123456789ABCDEFabcdef"
+                        for char in color[1:]
+                    )
+                )
+
+                palette[key] = color if is_valid else default_value
+
+        except Exception as e:
+            print("Palette Generation Error:", str(e))
+            palette = fallback_palette.copy()
+        preview_data = {
+    "project_name": project["project_name"],
+    "project_overview": brief_data.get("project_overview", ""),
+    "pages_or_sections": brief_data.get("pages_or_sections", []),
+    "features": brief_data.get("features", []),
+    "design_requirements": brief_data.get("design_requirements", []),
+    "content_requirements": brief_data.get("content_requirements", []),
+    "deadline": brief_data.get("deadline", "Not specified"),
+    "pending_clarifications": brief_data.get("pending_clarifications", []),
+    "color_palette": palette
+}
 
         preview_token = secrets.token_urlsafe(32)
 
         connection.execute(
-            """
-            INSERT INTO project_previews
-            (project_id, preview_token, preview_json, approval_status, created_at)
-            VALUES (?, ?, ?, 'pending', ?)
-            ON CONFLICT(project_id) DO UPDATE SET
-                preview_token = excluded.preview_token,
-                preview_json = excluded.preview_json,
-                approval_status = 'pending',
-                client_feedback = NULL,
-                created_at = excluded.created_at,
-                reviewed_at = NULL
-            """,
-            (
-                project_id,
-                preview_token,
-                json.dumps(preview_data),
-                datetime.now(timezone.utc).isoformat()
-            )
-        )
+    """
+    INSERT INTO project_previews
+    (project_id, preview_token, preview_json, approval_status, created_at)
+    VALUES (%s, %s, %s, 'pending', %s)
+    ON CONFLICT(project_id) DO UPDATE SET
+        preview_token = excluded.preview_token,
+        preview_json = excluded.preview_json,
+        created_at = excluded.created_at
+    """,
+    (
+        project_id,
+        preview_token,
+        json.dumps(preview_data),
+        datetime.now(timezone.utc).isoformat()
+    )
+)
 
         connection.commit()
 
@@ -1840,7 +2565,7 @@ def get_preview(token):
                 p.project_name
             FROM project_previews pp
             JOIN projects p ON pp.project_id = p.id
-            WHERE pp.preview_token = ?
+            WHERE pp.preview_token = %s
             """,
             (token,)
         ).fetchone()
@@ -1887,7 +2612,7 @@ def review_preview(token):
         preview = connection.execute(
             """
             SELECT id FROM project_previews
-            WHERE preview_token = ?
+            WHERE preview_token = %s
             """,
             (token,)
         ).fetchone()
@@ -1902,15 +2627,25 @@ def review_preview(token):
         connection.execute(
             """
             UPDATE project_previews
-            SET approval_status = ?,
-                client_feedback = ?,
-                reviewed_at = ?
-            WHERE preview_token = ?
+            SET approval_status = %s,
+                client_feedback = %s,
+                reviewed_at = %s
+            WHERE preview_token = %s
             """,
             (status, feedback, reviewed_at, token)
         )
 
         connection.commit()
+        saved_status = connection.execute(
+        """
+        SELECT approval_status, reviewed_at
+        FROM project_previews
+        WHERE preview_token = %s
+        """,
+        (token,)
+        ).fetchone()
+
+        print("SAVED APPROVAL:", dict(saved_status))
 
         return jsonify({
             "message": "Review submitted successfully",
@@ -1936,15 +2671,21 @@ def delete_project(project_id):
             "status": "error",
             "message": "Project deletion is disabled in the public demo."
         }), 403
+    user_id = session.get("user_id")
 
+    if not user_id:
+        return jsonify({
+            "status": "error",
+            "message": "Please login first."
+        }), 401
     connection = get_db_connection()
 
     try:
         # Check whether project exists
         project = connection.execute(
-            "SELECT id FROM projects WHERE id = ?",
-            (project_id,)
-        ).fetchone()
+    "SELECT id FROM projects WHERE id = %s AND user_id = %s",
+    (project_id, user_id)
+).fetchone()
 
         if not project:
             return jsonify({
@@ -1952,45 +2693,35 @@ def delete_project(project_id):
                 "message": "Project not found."
             }), 404
 
-        # Start transaction
-        connection.execute("BEGIN")
-
         # Delete client responses
         connection.execute(
-            "DELETE FROM client_responses WHERE project_id = ?",
-            (project_id,)
+        "DELETE FROM client_responses WHERE project_id = %s",
+        (project_id,)
         )
 
         # Delete generated project brief
         connection.execute(
-            "DELETE FROM project_briefs WHERE project_id = ?",
-            (project_id,)
+        "DELETE FROM project_briefs WHERE project_id = %s",
+        (project_id,)
         )
 
-        # Delete visual preview if its table exists
-        preview_table = connection.execute("""
-            SELECT name FROM sqlite_master
-            WHERE type = 'table'
-            AND name = 'project_previews'
-        """).fetchone()
-
-        if preview_table:
-            connection.execute(
-                "DELETE FROM project_previews WHERE project_id = ?",
-                (project_id,)
-            )
+        # Delete visual preview
+        connection.execute(
+        "DELETE FROM project_previews WHERE project_id = %s",
+        (project_id,)
+        )
 
         # Finally delete the project
         connection.execute(
-            "DELETE FROM projects WHERE id = ?",
-            (project_id,)
+        "DELETE FROM projects WHERE id = %s",
+        (project_id,)
         )
 
         connection.commit()
 
         return jsonify({
-            "status": "success",
-            "message": "Project deleted successfully."
+        "status": "success",
+        "message": "Project deleted successfully."
         })
 
     except Exception as e:
@@ -2007,6 +2738,13 @@ def delete_project(project_id):
         connection.close()
 @app.route("/api/project/<int:project_id>/export-pdf", methods=["POST"])
 def export_project_pdf(project_id):
+    user_id = session.get("user_id")
+
+    if not user_id:
+        return jsonify({
+            "status": "error",
+            "message": "Please login first."
+        }), 401
     connection = get_db_connection()
 
     try:
@@ -2024,9 +2762,9 @@ def export_project_pdf(project_id):
             """
             SELECT id, project_name
             FROM projects
-            WHERE id = ?
+            WHERE id = %s AND user_id = %s
             """,
-            (project_id,)
+            (project_id, user_id)
         ).fetchone()
 
         if not project:
@@ -2037,7 +2775,7 @@ def export_project_pdf(project_id):
             """
             SELECT brief_json, status
             FROM project_briefs
-            WHERE project_id = ?
+            WHERE project_id = %s
             """,
             (project_id,)
         ).fetchone()
@@ -2053,7 +2791,7 @@ def export_project_pdf(project_id):
             SELECT preview_json, approval_status, client_feedback,
                    created_at, reviewed_at
             FROM project_previews
-            WHERE project_id = ? AND preview_token = ?
+            WHERE project_id = %s AND preview_token = %s
             """,
             (project_id, preview_token)
         ).fetchone()
@@ -2075,27 +2813,71 @@ def export_project_pdf(project_id):
             bottomMargin=45
         )
 
+       # Professional PDF Design System
         styles = getSampleStyleSheet()
 
+        NAVY = colors.HexColor("#1F2937")
+        TEAL = colors.HexColor("#367C7A")
+        DARK_GREY = colors.HexColor("#374151")
+        LIGHT_GREY = colors.HexColor("#F3F4F6")
+        BORDER_GREY = colors.HexColor("#E5E7EB")
+        WHITE = colors.white
+
+        # Main document title
         title_style = ParagraphStyle(
-            "CustomTitle",
-            parent=styles["Title"],
-            alignment=TA_CENTER,
-            fontSize=24,
-            textColor=colors.HexColor("#173f35"),
-            spaceAfter=20
+        "CustomTitle",
+        parent=styles["Title"],
+        fontName="Helvetica-Bold",
+        fontSize=25,
+        leading=32,
+        alignment=TA_CENTER,
+        textColor=NAVY,
+        spaceAfter=15
         )
 
+        # Section headings
         heading_style = ParagraphStyle(
-            "CustomHeading",
-            parent=styles["Heading2"],
-            textColor=colors.HexColor("#173f35"),
-            spaceBefore=15,
-            spaceAfter=8
+        "CustomHeading",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=14,
+        leading=19,
+        textColor=NAVY,
+        spaceBefore=16,
+        spaceAfter=10
         )
 
-        body_style = styles["BodyText"]
+        # Normal content
+        body_style = ParagraphStyle(
+        "CustomBody",
+        parent=styles["BodyText"],
+        fontName="Helvetica",
+        fontSize=10,
+        leading=16,
+        textColor=DARK_GREY,
+        spaceAfter=6
+        )
 
+        # Small supporting text
+        small_style = ParagraphStyle(
+        "CustomSmall",
+        parent=body_style,
+        fontSize=8,
+        leading=12,
+        textColor=colors.HexColor("#6B7280")
+        )
+
+        # Subheadings
+        subheading_style = ParagraphStyle(
+        "CustomSubheading",
+        parent=styles["Heading3"],
+        fontName="Helvetica-Bold",
+        fontSize=11,
+        leading=15,
+        textColor=TEAL,
+        spaceBefore=8,
+        spaceAfter=6
+        )
         story = []
 
         def add_text(value, style=body_style):
@@ -2108,6 +2890,55 @@ def export_project_pdf(project_id):
                 Paragraph(escape(str(value)), style)
             )
             story.append(Spacer(1, 7))
+
+            # Reusable Professional Table
+        def add_info_table(headers, rows, col_widths=None):
+
+            from xml.sax.saxutils import escape
+
+            table_data = []
+
+            # Header row
+            table_data.append([
+                Paragraph(
+                    f"<b>{escape(str(header))}</b>",
+                    body_style
+                )
+                for header in headers
+            ])
+
+            # Content rows
+            for row in rows:
+                table_data.append([
+                    Paragraph(
+                        escape(str(value if value is not None else "Not specified")),
+                        body_style
+                    )
+                    for value in row
+                ])
+
+            table = Table(
+                table_data,
+                colWidths=col_widths,
+                repeatRows=1,
+                hAlign="LEFT"
+            )
+
+            table.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+                ("TEXTCOLOR", (0, 0), (-1, 0), WHITE),
+                ("BACKGROUND", (0, 1), (-1, -1), LIGHT_GREY),
+                ("TEXTCOLOR", (0, 1), (-1, -1), DARK_GREY),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GREY),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ("TOPPADDING", (0, 0), (-1, -1), 9),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+            ]))
+
+            story.append(table)
+            story.append(Spacer(1, 14))
 
         def add_section(title, items):
             story.append(Paragraph(title, heading_style))
@@ -2145,81 +2976,299 @@ def export_project_pdf(project_id):
                 else:
                     add_text("• " + str(item))
 
-        # Cover page
-        story.append(Spacer(1, 100))
+    # Professional Cover Page
 
+        cover_tagline_style = ParagraphStyle(
+            "CoverTagline",
+            parent=body_style,
+            fontSize=10,
+            leading=16,
+            alignment=TA_CENTER,
+            textColor=TEAL,
+            spaceAfter=12
+        )
+
+        cover_subtitle_style = ParagraphStyle(
+            "CoverSubtitle",
+            parent=body_style,
+            fontSize=11,
+            leading=17,
+            alignment=TA_CENTER,
+            textColor=DARK_GREY,
+            spaceAfter=20
+        )
+
+        # Top spacing
+        story.append(Spacer(1, 45))
+
+        # Brand name
         story.append(
-            Paragraph("BriefReady", title_style)
+            Paragraph(
+                "<b>BriefReady</b>",
+                ParagraphStyle(
+                    "BrandName",
+                    parent=title_style,
+                    fontSize=20,
+                    textColor=TEAL,
+                    spaceAfter=12
+                )
+            )
         )
 
         story.append(
             Paragraph(
-                "PROJECT PROPOSAL & REQUIREMENTS DOCUMENT",
-                styles["Heading2"]
+                "PROJECT DOCUMENTATION",
+                cover_tagline_style
             )
         )
 
-        story.append(Spacer(1, 30))
+        story.append(Spacer(1, 25))
 
-        add_text("Project Name: " + project["project_name"])
-        add_text(
-            "Generated Date: " +
-            datetime.now().strftime("%d %B %Y")
+        # Main document title
+        story.append(
+            Paragraph(
+                "PROJECT PROPOSAL<br/>&amp; REQUIREMENTS DOCUMENT",
+                title_style
+            )
         )
-        add_text("Project Status: Finalized")
+
+        story.append(
+            Paragraph(
+                "A structured development blueprint based on client requirements.",
+                cover_subtitle_style
+            )
+        )
+
+        story.append(Spacer(1, 25))
+
+        # Project information
+        add_info_table(
+            ["DOCUMENT DETAILS", "PROJECT INFORMATION"],
+            [
+                ["Project Name", project["project_name"]],
+                ["Project ID", project["id"]],
+                ["Document Type", "Project Proposal"],
+                ["Generated By", "BriefReady"],
+                ["Generated Date", datetime.now().strftime("%d %B %Y")],
+                ["Project Status", "Finalized"]
+            ],
+            col_widths=[160, 345]
+        )
+
+        story.append(Spacer(1, 15))
+
+        # Project overview
+        story.append(
+            Paragraph("PROJECT SUMMARY", heading_style)
+        )
+
+        overview = brief_data.get(
+            "project_overview",
+            "Project overview not specified."
+        )
+
+        if isinstance(overview, (list, dict)):
+            overview = json.dumps(overview, ensure_ascii=False)
+
+        add_text(str(overview))
+
+        story.append(Spacer(1, 25))
+
+        # Bottom branding
+        story.append(
+            Paragraph(
+                "<b>IDEA  →  REQUIREMENTS  →  DEVELOPMENT</b>",
+                ParagraphStyle(
+                    "CoverFooter",
+                    parent=body_style,
+                    alignment=TA_CENTER,
+                    fontSize=9,
+                    textColor=TEAL
+                )
+            )
+        )
+
+        story.append(Spacer(1, 10))
+
+        story.append(
+            Paragraph(
+                "Prepared and generated with BriefReady",
+                ParagraphStyle(
+                    "CoverBrandFooter",
+                    parent=small_style,
+                    alignment=TA_CENTER
+                )
+            )
+        )
 
         story.append(PageBreak())
 
-        # Project overview
-        add_section(
-            "1. Project Overview",
-            brief_data.get("project_overview")
+        # ==========================================
+        # PAGE 2: WEBSITE STRUCTURE & FEATURES
+        # ==========================================
+
+        story.append(
+            Paragraph("01. Website Structure", heading_style)
         )
 
-        # Website structure
+        add_text(
+            "This section defines the main pages of the website "
+            "and their intended purpose. Each section contributes "
+            "to the overall browsing experience."
+        )
+
         add_section(
-            "2. Website Structure",
+            "Pages and Sections",
             brief_data.get("pages_or_sections", [])
         )
 
-        # Functional requirements
+        story.append(
+            Paragraph("02. Functional Requirements", heading_style)
+        )
+
+        add_text(
+            "Functional requirements describe what visitors should "
+            "be able to do while interacting with the website."
+        )
+
         add_section(
-            "3. Functional Requirements",
+            "Required Features",
             brief_data.get("features", [])
         )
 
-        # Design requirements
+        story.append(
+            Paragraph("Expected User Experience", subheading_style)
+        )
+
+        add_text(
+            "The website should provide a clear navigation structure, "
+            "easy access to its main sections and a straightforward "
+            "experience for exploring the available products."
+        )
+
+        story.append(PageBreak())
+
+        # ==========================================
+        # PAGE 3: DESIGN, CONTENT & TECHNICAL
+        # ==========================================
+
+        story.append(
+            Paragraph("03. Design Requirements", heading_style)
+        )
+
+        add_text(
+            "The visual direction establishes the website's overall "
+            "appearance, consistency and presentation style."
+        )
+
         add_section(
-            "4. Design Requirements",
+            "Visual Design Specifications",
             brief_data.get("design_requirements", [])
         )
 
-        # Content requirements
+        story.append(
+            Paragraph("04. Content Requirements", heading_style)
+        )
+
+        add_text(
+            "Content requirements define the information and "
+            "visual assets needed to present the products clearly."
+        )
+
         add_section(
-            "5. Content Requirements",
+            "Content and Responsibilities",
             brief_data.get("content_requirements", [])
         )
 
-        # Technical requirements
+        story.append(
+            Paragraph("05. Technical Requirements", heading_style)
+        )
+
+        add_text(
+            "Technical requirements describe the expected behaviour "
+            "and compatibility of the final website."
+        )
+
         add_section(
-            "6. Technical Requirements",
+            "Technical Specifications",
             brief_data.get("technical_requirements", [])
         )
 
-        # Deadline
+        story.append(PageBreak())
+
+        # ==========================================
+        # PAGE 4: TIMELINE & DELIVERABLES
+        # ==========================================
+
+        story.append(
+            Paragraph("06. Project Timeline", heading_style)
+        )
+
+        add_text(
+            "The following deadline is based on the information "
+            "provided by the client."
+        )
+
         add_section(
-            "7. Proposed Deadline",
+            "Expected Completion Date",
             brief_data.get("deadline", "Not specified")
         )
 
-        # Visual preview screenshot
         story.append(
-            Paragraph("8. Visual Website Preview", heading_style)
+            Paragraph("Proposed Development Milestones", subheading_style)
+        )
+
+        add_text(
+            "The following milestones represent a suggested "
+            "development sequence. Actual dates and progress "
+            "should be agreed upon separately."
+        )
+
+        add_info_table(
+            ["Phase", "Activity"],
+            [
+                ["Phase 1", "Requirement review and project planning"],
+                ["Phase 2", "Website structure and visual design"],
+                ["Phase 3", "Feature development and integration"],
+                ["Phase 4", "Testing, review and final delivery"]
+            ],
+            col_widths=[120, 385]
+        )
+
+        story.append(
+            Paragraph("07. Project Deliverables", heading_style)
+        )
+
+        add_text(
+            "The final delivery will be evaluated against the "
+            "agreed project requirements and acceptance criteria."
+        )
+
+        add_section(
+            "Deliverables Checklist",
+            brief_data.get("deliverables", [])
+        )
+
+        story.append(PageBreak())
+
+        # ==========================================
+        # PAGE 5: VISUAL WEBSITE PREVIEW
+        # ==========================================
+
+        story.append(
+            Paragraph("08. Visual Website Preview", heading_style)
+        )
+
+        add_text(
+            "This section presents the visual representation "
+            "of the proposed website based on the finalized "
+            "project requirements."
         )
 
         if screenshot:
             try:
                 image_data = screenshot.split(",", 1)[-1]
+
                 image_bytes = base64.b64decode(
                     image_data,
                     validate=True
@@ -2228,33 +3277,48 @@ def export_project_pdf(project_id):
                 preview_image = Image(
                     BytesIO(image_bytes),
                     width=6.2 * inch,
-                    height=7.5 * inch,
+                    height=6.0 * inch,
                     kind="proportional"
                 )
 
-                story.append(preview_image)
-                story.append(Spacer(1, 12))
+                story.append(
+                    KeepTogether([
+                        preview_image,
+                        Spacer(1, 10)
+                    ])
+                )
 
             except Exception:
-                add_text("Preview screenshot could not be processed.")
-
+                add_text(
+                    "Preview screenshot could not be processed."
+                )
         else:
-            add_text("Preview screenshot was not provided.")
+            add_text(
+                "Preview screenshot was not provided."
+            )
 
-        # Clickable preview link
         story.append(
-            Paragraph("9. Interactive Preview Link", heading_style)
+            Paragraph("Interactive Preview", subheading_style)
+        )
+
+        add_text(
+            "Use the following link to access the interactive "
+            "website preview, when available."
         )
 
         if preview_url.startswith(("http://", "https://")):
+
             from xml.sax.saxutils import escape
 
-            safe_url = escape(preview_url, {'"': "&quot;"})
+            safe_url = escape(
+                preview_url,
+                {'"': "&quot;"}
+            )
 
             story.append(
                 Paragraph(
                     f'<link href="{safe_url}" color="blue">'
-                    'Click here to open the interactive website preview'
+                    'Open Interactive Website Preview'
                     '</link>',
                     body_style
                 )
@@ -2262,34 +3326,118 @@ def export_project_pdf(project_id):
         else:
             add_text("Preview link not available.")
 
-        # Deliverables
-        add_section(
-            "10. Deliverables Checklist",
-            brief_data.get("deliverables", [])
-        )
+        story.append(PageBreak())
 
-        # Pending clarifications
-        add_section(
-            "11. Pending Clarifications",
-            brief_data.get("pending_clarifications", [])
-        )
+        # ==========================================
+        # PAGE 6: CLARIFICATIONS & CLIENT APPROVAL
+        # ==========================================
 
-        # Client review
         story.append(
-            Paragraph("12. Client Review & Approval", heading_style)
+            Paragraph("09. Pending Clarifications", heading_style)
         )
 
-        add_text(
-            "Review Status: " +
-            str(preview_record["approval_status"])
+        pending_items = brief_data.get(
+            "pending_clarifications", []
         )
 
-        add_text(
-            "Client Feedback: " +
-            str(
-                preview_record["client_feedback"]
-                or "No feedback provided"
+        if pending_items:
+            add_section(
+                "Requirements Awaiting Confirmation",
+                pending_items
             )
+        else:
+            add_text(
+                "All currently identified clarification questions "
+                "have been answered. No pending clarifications "
+                "were recorded at the time of document generation."
+            )
+
+        story.append(
+    Paragraph("10. Acceptance Criteria", heading_style)
+)
+
+        add_text(
+            "The website will be considered ready for final delivery "
+            "when the following requirements have been implemented "
+            "and verified against the agreed project scope."
+        )
+
+        acceptance_criteria = [
+            {
+                "name": "Website Pages",
+                "requirement": "Home, About Us, Menu and Contact pages "
+                            "should be available and working.",
+                "status": "confirmed"
+            },
+            {
+                "name": "Product Display",
+                "requirement": "Customers should be able to explore "
+                            "cakes and pastries through product displays.",
+                "status": "confirmed"
+            },
+            {
+                "name": "Responsive Design",
+                "requirement": "The website should provide a usable "
+                            "layout across desktop, tablet and mobile devices.",
+                "status": "confirmed"
+            },
+            {
+                "name": "Ordering Process",
+                "requirement": "The agreed ordering process should "
+                            "work as expected.",
+                "status": "confirmed"
+            },
+            {
+                "name": "Final Review",
+                "requirement": "The completed website should be reviewed "
+                            "against the agreed project requirements.",
+                "status": "proposed"
+            }
+        ]
+
+        add_section(
+            "Completion Checklist",
+            acceptance_criteria
+        )
+        story.append(
+            Paragraph("11. Client Review & Approval", heading_style)
+        )
+
+        add_info_table(
+            ["Review Information", "Current Status"],
+            [
+                [
+                    "Approval Status",
+                    preview_record["approval_status"] or "Pending"
+                ],
+                [
+                    "Client Feedback",
+                    preview_record["client_feedback"]
+                    or "No feedback provided"
+                ],
+                [
+                    "Preview Created",
+                    str(preview_record["created_at"])
+                ],
+                [
+                    "Review Date",
+                    str(preview_record["reviewed_at"])
+                    if preview_record["reviewed_at"]
+                    else "Not reviewed"
+                ]
+            ],
+            col_widths=[160, 345]
+        )
+
+        story.append(
+            Paragraph("Document Summary", subheading_style)
+        )
+
+        add_text(
+            "This document consolidates the original client request, "
+            "clarification responses, project requirements, visual "
+            "preview and review information into one structured "
+            "project reference."
         )
 
         doc.build(story)
@@ -2315,6 +3463,115 @@ def export_project_pdf(project_id):
 
     finally:
         connection.close()
+
+# ---------------------------------
+# USER FEEDBACK API
+# ---------------------------------
+
+@app.route("/api/feedback", methods=["POST"])
+@limiter.limit("5 per hour")
+def submit_feedback():
+
+    data = request.get_json(silent=True) or {}
+
+    name = str(data.get("name", "")).strip()
+    role = str(data.get("role", "")).strip()
+    message = str(data.get("message", "")).strip()
+    rating = data.get("rating")
+
+    if not name or not role or not message or rating is None:
+        return jsonify({
+            "status": "error",
+            "message": "All fields are required."
+        }), 400
+
+    if len(name) > 80 or len(role) > 80 or len(message) > 1000:
+        return jsonify({
+            "status": "error",
+            "message": "Input length exceeded."
+        }), 400
+
+    try:
+        rating = int(rating)
+    except (ValueError, TypeError):
+        return jsonify({
+            "status": "error",
+            "message": "Invalid rating."
+        }), 400
+
+    if rating < 1 or rating > 5:
+        return jsonify({
+            "status": "error",
+            "message": "Rating must be between 1 and 5."
+        }), 400
+
+    connection = get_db_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            INSERT INTO feedback (
+                name, role, rating, message, status, created_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING id
+        """, (
+            name,
+            role,
+            rating,
+            message,
+            "approved",
+            datetime.now(timezone.utc).isoformat()
+        ))
+
+        feedback = cursor.fetchone()
+        connection.commit()
+
+        return jsonify({
+            "status": "success",
+            "message": "Thank you for your feedback!",
+            "feedback_id": feedback["id"]
+        }), 201
+
+    except Exception:
+        connection.rollback()
+        app.logger.exception("Feedback submission failed.")
+
+        return jsonify({
+            "status": "error",
+            "message": "Unable to submit feedback right now."
+        }), 500
+
+    finally:
+        connection.close()
+
+
+@app.route("/api/feedback", methods=["GET"])
+def get_approved_feedback():
+
+    connection = get_db_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            SELECT id, name, role, rating, message, created_at
+            FROM feedback
+            WHERE status = 'approved'
+            ORDER BY created_at DESC
+            LIMIT 20
+        """)
+
+        reviews = cursor.fetchall()
+
+        return jsonify({
+            "status": "success",
+            "reviews": reviews
+        }), 200
+
+    finally:
+        connection.close()
 if __name__ == "__main__":
     print("Starting BriefReady server...")
-    app.run(debug=True, port=5000)
+    app.run(debug=True, use_reloader=False, port=5055)

@@ -1,6 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
-import { API_BASE_URL } from "./api";
+import { apiRequest } from "./api";
 import "./Workspace.css";
 
 function Workspace() {
@@ -11,57 +11,47 @@ function Workspace() {
   const [error, setError] = useState("");
   const [deletingProjectId, setDeletingProjectId] = useState(null);
   const [deleteError, setDeleteError] = useState("");
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [selectedProjectId, setSelectedProjectId] = useState(null);
 
   useEffect(() => {
-    const fetchProjects = async () => {
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/projects`);
-        const data = await response.json();
+  const fetchProjects = async () => {
+    try {
+      const data = await apiRequest("/api/projects");
+      setProjects(data.projects || []);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-        if (!response.ok) {
-          throw new Error(data.message || "Unable to load projects.");
-        }
+  fetchProjects();
+}, []);
 
-        setProjects(data.projects || []);
-      } catch (err) {
-        setError(err.message);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchProjects();
-  }, []);
-
-  const handleDeleteProject = async (event, projectId) => {
+const handleDeleteProject = (event, projectId) => {
   event.stopPropagation();
+  setSelectedProjectId(projectId);
+  setShowDeleteModal(true);
+};
 
-  const confirmDelete = window.confirm(
-    "Are you sure you want to delete this project? This action cannot be undone."
-  );
-
-  if (!confirmDelete) return;
-
+const confirmDeleteProject = async () => {
   try {
-    setDeletingProjectId(projectId);
+    setDeletingProjectId(selectedProjectId);
     setDeleteError("");
 
-    const response = await fetch(
-     `${API_BASE_URL}/api/project/${projectId}/delete`,
-      {
-        method: "DELETE",
-      }
-    );
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.message || "Unable to delete project.");
-    }
+    await apiRequest(`/api/project/${selectedProjectId}/delete`, {
+      method: "DELETE",
+    });
 
     setProjects((currentProjects) =>
-      currentProjects.filter((project) => project.id !== projectId)
+      currentProjects.filter(
+        (project) => project.id !== selectedProjectId
+      )
     );
+
+    setShowDeleteModal(false);
+    setSelectedProjectId(null);
 
   } catch (err) {
     setDeleteError(err.message);
@@ -242,7 +232,42 @@ function Workspace() {
           )}
 
         </section>
+{showDeleteModal && (
+  <div className="delete-modal-overlay">
+    <div className="delete-modal">
 
+      <h2>Delete Project?</h2>
+
+      <p>
+        Are you sure you want to delete this project?
+        This action cannot be undone.
+      </p>
+
+      <div className="delete-modal-actions">
+
+        <button
+          className="cancel-delete-btn"
+          onClick={() => {
+            setShowDeleteModal(false);
+            setSelectedProjectId(null);
+          }}
+          disabled={deletingProjectId !== null}
+        >
+          Cancel
+        </button>
+
+        <button
+          className="confirm-delete-btn"
+          onClick={confirmDeleteProject}
+          disabled={deletingProjectId !== null}
+        >
+          {deletingProjectId !== null ? "Deleting..." : "Delete"}
+        </button>
+
+      </div>
+    </div>
+  </div>
+)}
       </main>
     </div>
   );
